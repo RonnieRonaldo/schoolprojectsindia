@@ -191,6 +191,8 @@ const retry=document.getElementById("retryClaim");
 const area=document.getElementById("downloadArea");
 const downloadLink=document.getElementById("downloadLink");
 
+const completedKey=STORAGE_KEY+'_completed';
+let checkoutId=null;
 let transactionId=null;
 let checking=false;
 let paid=false;
@@ -203,7 +205,7 @@ if(typeof gtag==="function")gtag("event",name,parameters);
 
 function remember(id){
 transactionId=id;
-try{localStorage.setItem(STORAGE_KEY,id)}catch(e){}
+try{localStorage.setItem(completedKey,id)}catch(e){}
 }
 
 function lock(value){
@@ -270,6 +272,7 @@ if(url.origin!==WORKER||!url.pathname.startsWith("/download/")){
 throw new Error("Invalid download URL");
 }
 
+remember(transactionId);
 downloadLink.href=url.href;
 area.hidden=false;
 paid=true;
@@ -301,7 +304,8 @@ setStatus("We could not retrieve your download. Check your payment again, or con
 retry.hidden=false;
 
 }finally{
-checking=false;
+  checking=false;
+  if(!paid && !confirmed && pageUrl.searchParams.get("payment")!=="success" && window.Paddle)lock(false);
 }
 }
 
@@ -312,6 +316,7 @@ track("pdf_download_click",{product:PRODUCT_SLUG});
 });
 
 function checkoutEvent(event){
+if(event.name==='checkout.closed')checkoutId=null;
 
 if(event.name!=="checkout.completed")return;
 
@@ -327,8 +332,8 @@ paid=true;
 lock(true);
 showStatus();
 
-if(valid(id)){
-remember(id);
+const completedId=valid(id)?id:checkoutId;
+if(valid(completedId)){remember(completedId);
 claim();
 }else{
 setStatus("Payment received. If your download does not appear, contact us with your Paddle receipt. Please do not purchase again.");
@@ -354,7 +359,7 @@ try{
 const response=await fetch(WORKER+'/create-india-recovery',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({product:'horse-stable-in'})});
 if(!response.ok)throw Error('Unable to create checkout');
 const result=await response.json();if(!valid(result.transactionId))throw Error('Invalid transaction');
-remember(result.transactionId);Paddle.Checkout.open({transactionId:result.transactionId});
+checkoutId=result.transactionId;Paddle.Checkout.open({transactionId:result.transactionId});
 
 track("begin_checkout",{
 currency:"INR",
@@ -408,32 +413,24 @@ pageUrl.searchParams.get("_ptxn")||
 pageUrl.searchParams.get("transaction_id")||
 pageUrl.searchParams.get("transactionId");
 
-if(valid(returned)){
-
-remember(returned);
-
-["_ptxn","transaction_id","transactionId"].forEach(key=>{
-pageUrl.searchParams.delete(key);
-});
-
-history.replaceState({}, "", pageUrl.pathname+pageUrl.search+pageUrl.hash);
-
-try{Paddle.Checkout.open({transactionId:returned})}catch(error){setStatus("Could not resume checkout.");showStatus();}
-
-}else{
-
-try{
-
-const saved=localStorage.getItem(STORAGE_KEY);
-
-if(valid(saved)){
-transactionId=saved;
-if(pageUrl.searchParams.get("payment")==="success")claim();
+let confirmed=false;
+if(valid(returned)) transactionId=returned;
+else {
+  try {
+    const saved=localStorage.getItem(completedKey);
+    confirmed=valid(saved);
+    transactionId=confirmed?saved:localStorage.getItem(STORAGE_KEY);
+    if(valid(transactionId))retry.hidden=false;
+  }catch(e){}
 }
-
-}catch(error){}
-
-if(pageUrl.searchParams.get("payment")==="success"){
+if(valid(returned)&&(pageUrl.searchParams.has("_ptxn")||pageUrl.searchParams.get("payment")!=="success")){
+  checkoutId=returned;
+  ["_ptxn","transaction_id","transactionId"].forEach(key=>pageUrl.searchParams.delete(key));
+  try{history.replaceState({}, "", pageUrl.pathname+pageUrl.search+pageUrl.hash);}catch(e){}
+  try{Paddle.Checkout.open({transactionId:returned})}catch(error){setStatus("Could not resume checkout.");showStatus();}
+}else if(pageUrl.searchParams.get("payment")==="success"){
+  if(confirmed||valid(returned))claim();
+  else {
 
 paid=true;
 lock(true);

@@ -56,16 +56,26 @@ const buttons=[...document.querySelectorAll('.buy-button')];
 const statusBox=document.getElementById('checkoutStatus');
 const retry=document.getElementById('retryClaim');
 const area=document.getElementById('downloadArea');
+const completedKey=STORAGE_KEY+'_completed';
+let checkoutId=null;
 let transactionId=null,checking=false,paid=false;
 const valid=id=>typeof id==='string'&&/^txn_[a-z0-9]+$/.test(id);
-function remember(id){transactionId=id;try{localStorage.setItem(STORAGE_KEY,id);}catch(e){}}
+function remember(id){transactionId=id;try{localStorage.setItem(completedKey,id);}catch(e){}}
 function lock(value){buttons.forEach(b=>b.disabled=value);}
 function status(message){statusBox.textContent=message;}
 function showStatus(){document.getElementById('download').scrollIntoView({behavior:'smooth',block:'start'});}
 const pageUrl=new URL(location.href);
 const returned=pageUrl.searchParams.get('_ptxn')||pageUrl.searchParams.get('transaction_id')||pageUrl.searchParams.get('transactionId');
-if(valid(returned)){remember(returned);}
-else{try{const saved=localStorage.getItem(STORAGE_KEY);if(valid(saved))transactionId=saved;}catch(e){}}
+let confirmed=false;
+if(valid(returned)) transactionId=returned;
+else {
+  try {
+    const saved=localStorage.getItem(completedKey);
+    confirmed=valid(saved);
+    transactionId=confirmed?saved:localStorage.getItem(STORAGE_KEY);
+    if(valid(transactionId))retry.hidden=false;
+  }catch(e){}
+}
 async function claim(){
  if(checking||!valid(transactionId))return;
  checking=true;lock(true);retry.hidden=true;status('Checking your payment. Please do not purchase again.');
@@ -78,6 +88,7 @@ async function claim(){
    if(data.product!=='volcano')throw new Error('Product mismatch');
    const url=new URL(data.download_url);
    if(url.origin!==WORKER||!url.pathname.startsWith('/download/'))throw new Error('Invalid download');
+   remember(transactionId);
    document.getElementById('downloadLink').href=url.href;area.style.display='block';paid=true;status('Payment verified. Your secure PDF is ready.');showStatus();return;
   }
   if(response.status===409||data.status==='pending'){
@@ -88,15 +99,20 @@ async function claim(){
  }
  status('Your download is not ready yet. Check your payment again, or contact us with your Paddle receipt. Please do not purchase again.');retry.hidden=false;
  }catch(e){status('We could not retrieve your download. Check your payment again, or contact us with your Paddle receipt. Please do not purchase again.');retry.hidden=false;}
- finally{checking=false;}
+ finally{
+  checking=false;
+  if(!paid && !confirmed && pageUrl.searchParams.get("payment")!=="success" && window.Paddle)lock(false);
+}
 }
 retry.addEventListener('click',claim);
 if(window.Paddle){
  Paddle.Initialize({token:'live_6db2475f18adeb16a137f995a0d',eventCallback(event){
+if(event.name==='checkout.closed')checkoutId=null;
   const data=event.data||{};const id=data.transaction_id||data.transactionId||data.transaction?.id||(valid(data.id)?data.id:null);
   if(event.name==='checkout.completed'){
    paid=true;lock(true);showStatus();
-   if(valid(id)){remember(id);claim();}else{status('Payment received. If your download does not appear, contact us with your Paddle receipt. Please do not purchase again.');}
+   const completedId=valid(id)?id:checkoutId;
+if(valid(completedId)){remember(completedId);claim();}else{status('Payment received. If your download does not appear, contact us with your Paddle receipt. Please do not purchase again.');}
   }
  }});
  buttons.forEach(button=>button.addEventListener('click',async ()=>{
@@ -105,10 +121,14 @@ if(window.Paddle){
   try{const response=await fetch(WORKER+'/create-india-recovery',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({product:'volcano'})});
    if(!response.ok)throw Error('Unable to create checkout');
    const result=await response.json();if(!valid(result.transactionId))throw Error('Invalid transaction');
-   remember(result.transactionId);Paddle.Checkout.open({transactionId:result.transactionId});}catch(e){status('Checkout could not open. Please refresh the page and try again.');showStatus();}
+   checkoutId=result.transactionId;Paddle.Checkout.open({transactionId:result.transactionId});}catch(e){status('Checkout could not open. Please refresh the page and try again.');showStatus();}
  }));
 }else{lock(true);status('Checkout could not load. Please refresh the page to try again.');}
-if(pageUrl.searchParams.has('_ptxn')&&valid(transactionId)){try{Paddle.Checkout.open({transactionId})}catch(e){status('Could not resume checkout.');showStatus();}}
-else if(pageUrl.searchParams.get('payment')==='success'&&valid(transactionId)){claim();}
+if(pageUrl.searchParams.has('_ptxn')&&valid(returned)){
+ checkoutId=returned;
+ pageUrl.searchParams.delete('_ptxn');
+ try{history.replaceState({},'',pageUrl.pathname+pageUrl.search+pageUrl.hash);}catch(e){}
+ try{Paddle.Checkout.open({transactionId})}catch(e){status('Could not resume checkout.');showStatus();}}
+else if(pageUrl.searchParams.get('payment')==='success'&&(confirmed||valid(returned))){claim();}
 else if(pageUrl.searchParams.get('payment')==='success'){paid=true;lock(true);status('If you completed payment, please contact us with your Paddle receipt so we can help retrieve your download. Please do not purchase again.');}
 </script></body></html>

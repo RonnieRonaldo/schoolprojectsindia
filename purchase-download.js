@@ -24,15 +24,26 @@
   help.style.cssText = 'display:inline-block;margin:8px;text-decoration:underline';
   controls.append(retry, help);
   status.insertAdjacentElement('afterend', controls);
+  // Pending checkouts stay in memory. Legacy IDs are only checked on request.
+  let checkoutId = null;
+  const completedKey = c.storage + '_completed';
   function remember(id) {
     if (!valid(id)) return;
     transaction = id;
-    try { localStorage.setItem(c.storage, id); } catch (_) { /* Memory still works. */ }
+    try { localStorage.setItem(completedKey, id); } catch (_) { /* Memory still works. */ }
   }
   const page = new URL(location.href);
   const returned = ['transaction_id', 'transactionId', '_ptxn'].map(k => page.searchParams.get(k)).find(valid);
-  if (returned) remember(returned);
-  else { try { const saved = localStorage.getItem(c.storage); if (valid(saved)) transaction = saved; } catch (_) {} }
+  let confirmed = false;
+  if (returned) transaction = returned;
+  else {
+    try {
+      const completed = localStorage.getItem(completedKey);
+      confirmed = valid(completed);
+      transaction = confirmed ? completed : localStorage.getItem(c.storage);
+      if (valid(transaction)) retry.hidden = false;
+    } catch (_) {}
+  }
   // Keep recovery parameters until verification succeeds, including when storage is blocked.
   function message(text) { status.textContent = text; }
   function fail(text) {
@@ -68,6 +79,7 @@
           if (url.origin !== c.worker || !url.pathname.startsWith('/download/')) {
             fail('The download link could not be verified.'); return;
           }
+          remember(id);
           link.href = url.href; area.style.display = 'block'; area.hidden = false;
           paid = true;
           message('Payment verified. Your secure PDF is ready.');
@@ -87,7 +99,7 @@
         fail('We could not verify this purchase yet.'); return;
       }
     } catch (_) { fail('We could not retrieve your download.'); }
-    finally { checking = false; setDisabled(paid || !paddleReady); }
+    finally { checking = false; setDisabled(paid || !paddleReady || confirmed || page.searchParams.get('payment') === 'success'); }
   }
   retry.addEventListener('click', claim);
   try {
@@ -95,10 +107,11 @@
       window.Paddle.Initialize({token: c.token, eventCallback(event) {
         const data = event.data || {};
         const id = data.transaction_id || data.transactionId || data.transaction?.id || data.id;
-        if (valid(id)) remember(id);
+        if (event.name === 'checkout.closed') checkoutId = null;
         if (event.name === 'checkout.completed') {
           paid = true; setDisabled(true);
-          if (valid(transaction)) claim();
+          transaction = valid(id) ? id : checkoutId;
+          if (valid(transaction)) { remember(transaction); claim(); }
           else fail('Payment was completed, but the download reference is missing.');
         }
       }});
@@ -115,16 +128,19 @@
       if(!response.ok)throw new Error('Unable to create recovery transaction');
       const data=await response.json();
       if(!valid(data.transactionId))throw new Error('Invalid transaction');
-      remember(data.transactionId);
+      checkoutId = data.transactionId;
       window.Paddle.Checkout.open({transactionId:data.transactionId});
     } catch (_) { fail('Checkout could not open. Please refresh the page.'); }
     finally { opening=false; if(!paid) setDisabled(false); }
   }));
   // Recovery must also work when Paddle.js or browser storage is unavailable.
   if (returned && page.searchParams.has('_ptxn') && paddleReady) {
+    checkoutId = returned;
+    page.searchParams.delete('_ptxn');
+    try { history.replaceState({}, '', page.pathname + page.search + page.hash); } catch (_) {}
     try { window.Paddle.Checkout.open({transactionId:returned}); }
     catch (_) { fail('Could not resume this checkout.'); }
-  } else if (page.searchParams.get('payment') === 'success' && valid(transaction)) claim();
+  } else if (page.searchParams.get('payment') === 'success' && (returned || confirmed)) claim();
   else if (page.searchParams.get('payment') === 'success') {
     paid = true; setDisabled(true);
     fail('The purchase reference is missing. We can help recover your download.');
